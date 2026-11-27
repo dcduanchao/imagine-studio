@@ -13,7 +13,7 @@ flock -n 9 || die "Another deployment is running"
 git diff --quiet && git diff --cached --quiet || die "Local tracked changes exist; commit or stash first"
 old="$(git rev-parse HEAD)"
 trap 'rc=$?; printf "\nDeployment failed (exit %s). Previous revision: %s\n" "$rc" "$old" >&2; docker compose ps || true; exit "$rc"' ERR
-log "1/6 Fetch latest main"
+log "1/7 Fetch latest main"
 git pull --ff-only origin main
 new="$(git rev-parse HEAD)"
 log "Revision: $old -> $new"
@@ -23,11 +23,22 @@ if [[ ! -f .env ]]; then
 fi
 [[ -s secrets/provider.key ]] || die "Missing provider encryption key. Restore it from backup; do not replace an existing key."
 docker compose config --quiet
-log "2/6 Build new images before stopping the old service"
-docker compose build --pull
-log "3/6 Stop old app services; drain running worker"
-# Select containers using Compose's project label, not global name matching.
 project="$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
+# Record image IDs of this project's old application containers before rebuilding.
+old_images=()
+while IFS= read -r cid; do
+  [[ -n "$cid" ]] || continue
+  image_id="$(docker inspect --format '{{.Image}}' "$cid")"
+  old_images+=("$image_id")
+done < <(
+  for service in app web api worker; do
+    docker ps -aq --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service"
+  done
+)
+log "2/7 Build new images before stopping the old service"
+docker compose build --pull
+log "3/7 Stop old app services; drain running worker"
+# Select containers using Compose's project label, not global name matching.
 stop_service() {
   local service="$1" timeout="$2" ids
   ids="$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service")"
@@ -40,9 +51,9 @@ stop_service web 30
 stop_service api 30
 stop_service worker 510
 stop_service app 510
-log "4/6 Start new containers; retain database, Redis and all volumes"
+log "4/7 Start new containers; retain database, Redis and all volumes"
 docker compose up -d --no-build --remove-orphans
-log "5/6 Verify health"
+log "5/7 Verify health"
 # Use Compose port mapping rather than sourcing .env as shell code.
 mapping="$(docker compose port app 8000)"
 port="${mapping##*:}"
@@ -61,6 +72,23 @@ if (( !healthy )); then
   docker compose logs --tail=60 app
   die "Health check failed; inspect logs. No automatic rollback or volume deletion."
 fi
-log "6/6 Deployment complete"
+log "6/7 Remove retired project images after successful health check"
+# Never force removal, prune globally, or touch database/Redis images or volumes.
+for service in web api worker; do
+  tag="$project-$service:latest"
+  if docker image inspect "$tag" >/dev/null 2>&1; then
+    docker image rm "$tag" || log "Retaining $tag (still in use or removal failed)"
+  fi
+done
+# Remove previous application image IDs only if they are now untagged and unused.
+for image_id in "${old_images[@]}"; do
+  if docker image inspect "$image_id" >/dev/null 2>&1; then
+    tags="$(docker image inspect --format '{{len .RepoTags}}' "$image_id")"
+    if [[ "$tags" == 0 ]] && [[ -z "$(docker ps -aq --filter "ancestor=$image_id")" ]]; then
+      docker image rm "$image_id" || log "Retaining $image_id (removal failed)"
+    fi
+  fi
+done
+log "7/7 Deployment complete"
 docker compose ps
 printf '\nRevision: %s\nPublished HTTP port: %s\nUse HTTPS before entering passwords or API tokens over the internet.\n' "$new" "$port"

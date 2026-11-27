@@ -44,3 +44,6 @@ bash scripts/deploy.sh
 ```
 
 旧 web/api/worker 按 Compose 项目标签停止，up --remove-orphans 清除旧容器；db、redis 服务名称和三个命名卷不变。务必保留原目录、Compose 项目名、.env 和 secrets/provider.key。不会迁移或重建数据库；建议升级前备份。健康检查只验证 HTTP API 可达，不代表真实上游生图通过。
+
+### 旧资源清理
+部署成功并通过 HTTP 健康检查后，脚本自动删除当前 Compose 项目的旧 web/api/worker 镜像标签，并尝试删除更新前记录的、已无标签且无容器引用的应用镜像。旧容器由 Compose --remove-orphans 清理。不会强制删除镜像、全局 prune 或删除任何数据卷。首次使用新版脚本前先 git pull。清理旧镜像后本地快速回滚可能需要重新构建。
