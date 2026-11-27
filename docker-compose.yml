@@ -18,7 +18,9 @@ services:
   api:
     build: ./backend
     env_file: .env
-    volumes: [images:/data/images]
+    volumes:
+      - images:/data/images
+      - ./secrets/provider.key:/run/imagine/provider.key:ro
     depends_on:
       db:
         condition: service_healthy
@@ -28,7 +30,9 @@ services:
     build: ./backend
     command: ["celery","-A","app.worker.celery","worker","--concurrency=1","--loglevel=WARNING"]
     env_file: .env
-    volumes: [images:/data/images]
+    volumes:
+      - images:/data/images
+      - ./secrets/provider.key:/run/imagine/provider.key:ro
     depends_on:
       db:
         condition: service_healthy

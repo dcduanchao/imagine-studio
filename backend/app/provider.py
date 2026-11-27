@@ -1,14 +1,71 @@
-import os, httpx
-BASE = os.getenv("GATEWAY_URL", "https://duan0320-hf-spaces-openai-gateway.hf.space/v1").rstrip("/")
-def client():
-    token = os.getenv("HF_TOKEN", "")
-    return httpx.Client(base_url=BASE+"/", headers={"X-HF-Token":token} if token else {}, timeout=360, follow_redirects=False, trust_env=False)
-def models():
-    with client() as c:
-        r=c.get("models/detail"); r.raise_for_status()
-        return r.json()["data"]
+"""OpenAI Images protocol and HF metadata extension. No credentials in task records."""
+import os, re, ipaddress, socket, base64
+from pathlib import Path
+from urllib.parse import urlsplit
+import httpx
+from cryptography.fernet import Fernet
+from .db import Provider, Session
+
+def cipher():
+    return Fernet(Path(os.getenv("PROVIDER_KEY_FILE","/run/imagine/provider.key")).read_bytes().strip())
+
+def public_url(value):
+    u=urlsplit(value)
+    if u.scheme!="https" or not u.hostname or u.username or u.password or u.query or u.fragment or u.port not in (None,443):
+        raise ValueError("Use a public HTTPS Base URL")
+    if any(not ipaddress.ip_address(x[4][0]).is_global for x in socket.getaddrinfo(u.hostname,443,type=socket.SOCK_STREAM)):
+        raise ValueError("Private network addresses are not allowed")
+    return value.rstrip("/")
+
+def get_provider(pid):
+    with Session() as db:
+        p=db.get(Provider,pid)
+        if p is None: raise ValueError("Unknown provider")
+        return p
+
+def client(p):
+    token=cipher().decrypt(p.secret.encode()).decode()
+    return httpx.Client(base_url=public_url(p.base_url)+"/",headers={"Authorization":"Bearer "+token} if token else {},timeout=360,follow_redirects=False,trust_env=False)
+
+def models(p):
+    with client(p) as c:
+        if p.kind=="hf":
+            r=c.get("models/detail");r.raise_for_status()
+            return [m for m in r.json()["data"] if "generations" in m.get("modes",[])]
+        r=c.get("models");r.raise_for_status()
+        ids={m["id"] for m in r.json()["data"]}
+        # OpenAI /models does not advertise image capabilities. Explicit selection required.
+        return [{"id":m,"modes":["generations"],"default_size":"1024x1024","sizes":["1024x1024","1024x1536","1536x1024","auto"],"extra_parameters":{}} for m in p.model_ids if m in ids]
+
+def discovered(p):
+    with client(p) as c:
+        r=c.get("models");r.raise_for_status()
+        return [m["id"] for m in r.json()["data"]]
+
 def generate(payload):
-    with client() as c:
-        r=c.post("images/generations",json={**payload,"response_format":"b64_json"})
-        r.raise_for_status()
-        return r.json()["data"]
+    p=get_provider(payload["provider_id"])
+    body={k:v for k,v in payload.items() if k not in ("provider_id",)}
+    if p.kind!="hf":
+        body.pop("seed",None);body.pop("extra_body",None)
+    else:
+        body["response_format"]="b64_json"
+    with client(p) as c:
+        r=c.post("images/generations",json=body);r.raise_for_status()
+        items=r.json()["data"]
+    result=[]
+    for item in items:
+        if item.get("b64_json"):
+            result.append({"b64_json":item["b64_json"]})
+        elif item.get("url"):
+            url=public_url(item["url"].split("?",1)[0])
+            # Signed image URLs may contain query strings; never send provider authorization.
+            with httpx.Client(timeout=90,follow_redirects=False,trust_env=False) as c:
+                with c.stream("GET",item["url"]) as response:
+                    response.raise_for_status()
+                    raw=bytearray()
+                    for chunk in response.iter_bytes():
+                        raw.extend(chunk)
+                        if len(raw)>25*1024*1024:raise ValueError("Image too large")
+            result.append({"b64_json":base64.b64encode(raw).decode()})
+        else: raise ValueError("Invalid image result")
+    return result

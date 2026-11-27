@@ -6,21 +6,22 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from .db import Session, Task, init
-from .provider import models
+from .db import Session, Task, Provider, init
+from .provider import models, discovered, get_provider, cipher, public_url
 from .worker import execute, ROOT
 auth=HTTPBasic()
 def authorize(c:HTTPBasicCredentials=Depends(auth)):
     password=os.environ.get("STUDIO_PASSWORD","")
-    if len(password)<16 or not secrets.compare_digest(c.username.encode(),b"admin") or not secrets.compare_digest(c.password.encode(),password.encode()):
+    if len(password)<8 or not secrets.compare_digest(c.username.encode(),b"admin") or not secrets.compare_digest(c.password.encode(),password.encode()):
         raise HTTPException(401,"Unauthorized",headers={"WWW-Authenticate":"Basic"})
 @asynccontextmanager
 async def lifespan(app):
-    if len(os.getenv("STUDIO_PASSWORD",""))<16: raise RuntimeError("Set STUDIO_PASSWORD (16+ characters)")
+    if len(os.getenv("STUDIO_PASSWORD",""))<8: raise RuntimeError("Set STUDIO_PASSWORD (8+ characters)")
     init()
     yield
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None)
 class Request(BaseModel):
+    provider_id:str
     model:str
     prompt:str=Field(min_length=1,max_length=4000)
     size:str|None=None
@@ -31,13 +32,44 @@ def serialize(t):
     return dict(id=t.id,status=t.status,payload=t.payload,images=["/api/images/"+x for x in t.result],created_at=t.created_at)
 @app.get("/api/health")
 def health(): return {"status":"ok"}
+class ProviderRequest(BaseModel):
+    name:str=Field(min_length=1,max_length=100)
+    base_url:str=Field(min_length=1,max_length=1000)
+    kind:str="openai"
+    token:str|None=Field(default=None,max_length=8000)
+    model_ids:list[str]=Field(default_factory=list,max_length=100)
+def provider_public(p):
+    return dict(id=p.id,name=p.name,base_url=p.base_url,kind=p.kind,model_ids=p.model_ids,has_token=bool(cipher().decrypt(p.secret.encode())))
+@app.get("/api/providers",dependencies=[Depends(authorize)])
+def providers():
+    with Session() as db:return [provider_public(p) for p in db.scalars(select(Provider))]
+def save_provider(body,pid=None):
+    try: url=public_url(body.base_url)
+    except Exception:raise HTTPException(400,"Invalid public HTTPS Base URL") from None
+    if body.kind not in ("openai","hf"):raise HTTPException(400,"Invalid provider type")
+    with Session.begin() as db:
+        p=db.get(Provider,pid) if pid else Provider(id=secrets.token_hex(16))
+        if p is None:raise HTTPException(404)
+        if pid and body.token is None and p.base_url!=url:raise HTTPException(400,"Enter token again when changing URL")
+        p.name=body.name;p.base_url=url;p.kind=body.kind;p.model_ids=body.model_ids
+        if not pid or body.token is not None:p.secret=cipher().encrypt((body.token or "").encode()).decode()
+        db.add(p)
+        return provider_public(p)
+@app.post("/api/providers",dependencies=[Depends(authorize)])
+def add_provider(body:ProviderRequest):return save_provider(body)
+@app.put("/api/providers/{pid}",dependencies=[Depends(authorize)])
+def edit_provider(pid:str,body:ProviderRequest):return save_provider(body,pid)
+@app.get("/api/providers/{pid}/discover",dependencies=[Depends(authorize)])
+def discover(pid:str):
+    try:return discovered(get_provider(pid))
+    except Exception:raise HTTPException(502,"Provider connection failed") from None
 @app.get("/api/models",dependencies=[Depends(authorize)])
-def catalog():
-    try:return [m for m in models() if "generations" in m.get("modes",[])]
+def catalog(provider_id:str):
+    try:return models(get_provider(provider_id))
     except Exception:raise HTTPException(502,"Model service unavailable") from None
 @app.post("/api/tasks",dependencies=[Depends(authorize)],status_code=202)
 def create(body:Request):
-    try: m=next((m for m in models() if m["id"]==body.model and "generations" in m.get("modes",[])),None)
+    try: m=next((m for m in models(get_provider(body.provider_id)) if m["id"]==body.model and "generations" in m.get("modes",[])),None)
     except Exception:raise HTTPException(502,"Model service unavailable") from None
     if not m:raise HTTPException(400,"Unknown model")
     if body.size and body.size not in [*m.get("sizes",[]),m.get("default_size")]:raise HTTPException(400,"Invalid size")

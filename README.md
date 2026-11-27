@@ -1,19 +1,19 @@
 # Imagine Studio
+独立 VPS AI 图片工作室，开发预览 v0.2（单用户）。
 
-独立 VPS 手机端 AI 图片创作工作室。开发预览 v0.1，单用户模式。
-
-## 启动
-
-复制 .env.example 为 .env，替换数据库密码及 DATABASE_URL 中的密码（两者一致），设置至少16字符的 STUDIO_PASSWORD 和个人 HF_TOKEN。
-
+## 初始化
 ```sh
-cp .env.example .env
-# edit .env
+sh scripts/init-local.sh
 docker compose up -d --build
 ```
+按提示输入自己的初始密码（数据库和 admin 共用，仅开发环境）。不将真实密码提交 GitHub。
+仅监听 127.0.0.1:8080，使用 SSH 隧道或 HTTPS 反向代理。浏览器 Basic Auth 用户 admin。
+已有部署保留原数据库密码，并生成 secrets/provider.key 后重启。务必备份密钥与数据库。
 
-仅监听 VPS 127.0.0.1:8080；通过 SSH 隧道或配置 HTTPS 反向代理访问。浏览器 Basic Auth 用户名 admin。不要在 HTTP 公网暴露。
-
-已实现：动态文生图模型、参数表单、后台任务、轮询、图片保存、响应式深浅色 UI。
-
-尚未实现：多用户、参考图片编辑、PWA 安装、任务重启恢复、幂等提交、额度限制、自动部署、完整安全验收。不要用于公开多用户生产环境。HF Gateway 保持独立。
+## 服务商
+登录后进入设置，添加名称、HTTPS Base URL、API Key，选择 HF Gateway 或 OpenAI Compatible。
+Token 用 Fernet 加密存入 PostgreSQL，密钥独立本地文件；生图任务只存服务商 ID。
+标准服务商通过 GET /models 和 POST /images/generations 调用，手动选图片模型 ID；HF 扩展自动读取参数。
+支持 b64_json 和公开 HTTPS 图片 URL。暂不支持私网地址、自签名 TLS、重定向或仅有非标准接口的服务商。
+公共 URL 检查并非完整 DNS rebinding 防御；公网生产部署前需要网络层出站限制。
+当前单用户开发版本，未完成多用户、图片编辑、PWA、任务恢复与生产安全验收。

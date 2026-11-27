@@ -12,5 +12,13 @@ class Task(Base):
     payload: Mapped[dict] = mapped_column(JSON)
     result: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[str] = mapped_column(String(40))
+class Provider(Base):
+    __tablename__ = "providers"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    base_url: Mapped[str] = mapped_column(String(1000))
+    kind: Mapped[str] = mapped_column(String(20))
+    secret: Mapped[str] = mapped_column(String(16000))
+    model_ids: Mapped[list] = mapped_column(JSON, default=list)
 def init():
     Base.metadata.create_all(engine)
