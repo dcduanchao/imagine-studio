@@ -6,6 +6,7 @@ import httpx
 from cryptography.fernet import Fernet
 from .db import Provider, Session
 from .diagnostics import ProviderError
+from .provider_logging import request
 
 def cipher():
     return Fernet(Path(os.getenv("PROVIDER_KEY_FILE","/run/imagine/provider.key")).read_bytes().strip())
@@ -40,19 +41,19 @@ def model_rows(r):
 def models(p):
     with client(p) as c:
         if p.kind=="hf":
-            r=c.get("models/detail");r.raise_for_status()
+            r=request(c,"GET","models/detail");r.raise_for_status()
             return [{**m,"max_images":8 if m["id"]=="h3-my-v5" else 4} for m in model_rows(r) if "generations" in m.get("modes",[]) or ("edits" in m.get("modes",[]) and not m["id"].startswith("bfs-face-swap"))]
-        r=c.get("models");r.raise_for_status()
+        r=request(c,"GET","models");r.raise_for_status()
         ids={m["id"] for m in model_rows(r)}
         # OpenAI /models does not advertise image capabilities. Explicit selection required.
         return [{"id":m,"modes":["generations","edits"],"max_images":4,"default_size":"1024x1024","sizes":["1024x1024","1024x1536","1536x1024","auto"],"extra_parameters":{}} for m in p.model_ids if m in ids]
 
 def discovered(p):
     with client(p) as c:
-        r=c.get("models");r.raise_for_status()
+        r=request(c,"GET","models");r.raise_for_status()
         return [m["id"] for m in model_rows(r)]
 
-def generate(payload, references=()):
+def generate(payload, references=(), task_id=None):
     p=get_provider(payload["provider_id"])
     body={k:v for k,v in payload.items() if k not in ("provider_id","reference_count")}
     if p.kind!="hf":
@@ -64,9 +65,9 @@ def generate(payload, references=()):
             fields={k:json.dumps(v,ensure_ascii=False) if isinstance(v,dict) else str(v) for k,v in body.items()}
             key="image" if p.kind=="hf" or len(references)==1 else "image[]"
             files=[(key,(f"reference-{i}.png",raw,"image/png")) for i,raw in enumerate(references)]
-            r=c.post("images/edits",data=fields,files=files)
+            r=request(c,"POST","images/edits",data=fields,files=files,params_preview={**body,"reference_count":len(references),"reference_bytes":[len(raw) for raw in references]},task_id=task_id)
         else:
-            r=c.post("images/generations",json=body)
+            r=request(c,"POST","images/generations",json=body,params_preview=body,task_id=task_id)
         r.raise_for_status()
         items=response_json(r)["data"]
     result=[]

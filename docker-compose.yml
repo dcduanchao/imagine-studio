@@ -20,6 +20,11 @@ services:
     init: true
     restart: unless-stopped
     stop_grace_period: 510s
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     env_file: .env
     volumes:
       - images:/data/images

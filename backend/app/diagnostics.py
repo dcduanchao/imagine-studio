@@ -13,6 +13,7 @@ MESSAGES={
  "provider_endpoint":"上游接口不存在：检查 Base URL 与 /v1 路径",
  "provider_size":"请求内容过大",
  "provider_http_error":"上游返回 HTTP 错误",
+ "provider_unavailable":"上游服务暂时不可用（503）",
  "provider_redirect":"上游重定向：请配置最终 HTTPS 地址",
  "provider_timeout":"上游请求超时",
  "provider_dns":"VPS 无法解析服务商域名",
@@ -36,7 +37,7 @@ def error_code(exc):
     if isinstance(exc,httpx.HTTPStatusError):
         code=exc.response.status_code
         if 300<=code<400:return "provider_redirect"
-        return {401:"provider_auth",403:"provider_forbidden",429:"provider_quota",400:"provider_parameters",422:"provider_parameters",404:"provider_endpoint",413:"provider_size"}.get(code,"provider_http_error")
+        return {401:"provider_auth",403:"provider_forbidden",429:"provider_quota",400:"provider_parameters",422:"provider_parameters",404:"provider_endpoint",413:"provider_size",503:"provider_unavailable"}.get(code,"provider_http_error")
     if isinstance(exc,httpx.TimeoutException):return "provider_timeout"
     cause=exc
     seen=set()

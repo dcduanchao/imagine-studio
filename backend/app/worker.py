@@ -20,7 +20,7 @@ def execute(task_id):
         folder=ROOT/"references"/task_id
         refs=[(folder/f"{i}.png").read_bytes() for i in range(payload.get("reference_count",0))]
         phase='upstream_edit' if refs else 'upstream_generate'
-        items=generate(payload,refs)
+        items=generate(payload,refs,task_id=task_id)
         phase='save_images'
         if not 1<=len(items)<=4: raise ValueError("invalid result count")
         ROOT.mkdir(parents=True,exist_ok=True)

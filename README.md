@@ -53,3 +53,6 @@ bash scripts/deploy.sh
 
 ## v0.5–v0.8
 新版响应式首页、比例卡片、桌面侧栏、作品详情、收藏、参数复用和以作品作为参考图。收藏保存于新增 task_info 表，不改变原表结构。PWA 使用 HTTPS，离线仅显示提示页，不缓存私有 API/图片。启动时重新投递 queued 任务（原子领取防重复）；running 标为 interrupted 而非自动重复调用，避免重复扣费。编辑任务参考图已清理时需重新上传。错误码不暴露上游响应、URL 或 Token。仍是单用户开发版，未完成真实上游联调、真机及完整安全验收。
+
+## 服务商 HTTP 调用日志
+默认记录 provider_request / provider_response / provider_transport_error，包含调用编号、任务 ID、方法、上游 URL（无 query）、请求参数摘要、响应状态、耗时、类型、长度及正文摘要。摘要约 2000 字符，单字段最多 400 字符；大于 256 KiB 的响应只记长度，图片、Base64、凭据字段和常见 Token 形式隐藏。自由文本脱敏不能保证识别所有私密信息，提示词及错误摘要仍可能包含隐私，仅限管理员查看日志。可在 .env 设置 PROVIDER_HTTP_LOG=0 并重建 app 容器关闭请求/响应摘要。app Docker 日志轮转为 10 MB × 3 文件。
