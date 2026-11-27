@@ -21,3 +21,13 @@ Token 用 Fernet 加密存入 PostgreSQL，密钥独立本地文件；生图任�
 ## 公网端口
 
 默认 TCP 17000，可通过 `.env` 的 `STUDIO_PORT` 修改，`STUDIO_BIND` 控制监听地址。修改后运行 `docker compose up -d`。已有部署若未设置这两个变量，重新创建 web 容器后使用新默认值。先用 `curl http://127.0.0.1:17000/api/health` 验证容器连通。不要在明文 HTTP 上传 Token 或登录。公网生产部署仍需 HTTPS、强密码、限速及出站网络防护。
+
+## 一键更新部署
+
+在 VPS 项目目录执行：
+
+```bash
+git pull --ff-only origin main
+bash scripts/deploy.sh
+```
+首次获取脚本后，日常仅需 `bash scripts/deploy.sh`。脚本自动拉取 main、校验配置、构建新镜像、停止旧 web/API/worker、启动新容器并检查 HTTP 健康接口。保留 .env、加密密钥、PostgreSQL/Redis/图片卷；不会执行 down -v 或全局 Docker 清理。运行中的 Celery 任务最多等待 510 秒停止，队列任务仍取决于 Redis 持久化；不要将此视为零停机或可靠任务恢复。若构建失败，旧服务不停止；启动失败时保留日志，不自动回滚。若绑定特定 IP，可设置 STUDIO_HEALTH_URL 指定健康检查地址。
