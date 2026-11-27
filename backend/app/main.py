@@ -1,4 +1,4 @@
-import os, secrets, re
+import os, secrets, re, logging
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, File, Form, UploadFile
@@ -143,9 +143,56 @@ def favorite(task_id:str,body:FavoriteRequest):
         info.favorites=sorted(names)
         db.add(info)
         return serialize(t,info,db.get(TaskDiagnostic,task_id))
+def remove_stored_files(task_id, names, remove_refs=False):
+    failed=False
+    for name in names:
+        if not re.fullmatch(re.escape(task_id)+r"-[0-3]\.png",name):
+            continue
+        try:(ROOT/name).unlink(missing_ok=True)
+        except OSError:
+            logging.getLogger(__name__).exception("image cleanup failed: %s",name)
+            failed=True
+    if remove_refs:
+        try:shutil.rmtree(ROOT/"references"/task_id)
+        except FileNotFoundError:pass
+        except OSError:
+            logging.getLogger(__name__).exception("reference cleanup failed: %s",task_id)
+            failed=True
+    return not failed
+
+@app.delete("/api/tasks/{task_id}/images/{name}",dependencies=[Depends(authorize)])
+def delete_work(task_id:str,name:str):
+    if not re.fullmatch(r"[a-f0-9]{32}",task_id) or not re.fullmatch(re.escape(task_id)+r"-[0-3]\.png",name):
+        raise HTTPException(404,"Image not found")
+    with Session.begin() as db:
+        t=db.get(Task,task_id,with_for_update=True)
+        if t is None or name not in t.result:raise HTTPException(404,"Image not found")
+        if t.status!="completed":raise HTTPException(409,"Only completed works can be deleted")
+        t.result=[x for x in t.result if x!=name]
+        info=db.get(TaskInfo,task_id)
+        if info:info.favorites=[x for x in (info.favorites or []) if x!=name]
+    return {"deleted":True,"storage_cleaned":remove_stored_files(task_id,[name])}
+
+@app.delete("/api/tasks/{task_id}",dependencies=[Depends(authorize)])
+def delete_task(task_id:str):
+    if not re.fullmatch(r"[a-f0-9]{32}",task_id):raise HTTPException(404,"Task not found")
+    with Session.begin() as db:
+        t=db.get(Task,task_id,with_for_update=True)
+        if t is None:raise HTTPException(404,"Task not found")
+        if t.status not in ("completed","failed"):raise HTTPException(409,"Active tasks cannot be deleted")
+        for cls in (TaskInfo,TaskDiagnostic):
+            row=db.get(cls,task_id)
+            if row is not None:db.delete(row)
+        db.delete(t)
+    # Include partial files left by failed generation.
+    return {"deleted":True,"storage_cleaned":remove_stored_files(task_id,[f"{task_id}-{i}.png" for i in range(4)],True)}
+
 @app.get("/api/images/{name}",dependencies=[Depends(authorize)])
 def image(name:str):
     if not re.fullmatch(r"[a-f0-9]{32}-[0-3]\.png",name) or not (ROOT/name).is_file():raise HTTPException(404)
+    with Session() as db:
+        t=db.get(Task,name.split("-")[0])
+        if t is None or name not in t.result:raise HTTPException(404)
     return FileResponse(ROOT/name,media_type="image/png",headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
 
 # Register last: explicit API endpoints retain priority.
