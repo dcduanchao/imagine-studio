@@ -15,4 +15,5 @@ if [ ! -e secrets/provider.key ]; then
   python3 -c 'import os,base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())' > secrets/provider.key
 fi
 printf 'POSTGRES_PASSWORD=%s\nDATABASE_URL=postgresql+psycopg://imagine:%s@db/imagine\nREDIS_URL=redis://redis:6379/0\nSTUDIO_PASSWORD=%s\n' "$password" "$password" "$password" > .env
-echo "Local configuration created. Configure providers in the UI."
+printf 'STUDIO_BIND=0.0.0.0\nSTUDIO_PORT=17000\n' >> .env
+echo "Local configuration created. Default HTTP port: 17000. Configure HTTPS before entering credentials over the internet."

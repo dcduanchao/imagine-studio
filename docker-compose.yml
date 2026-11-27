@@ -40,7 +40,8 @@ services:
         condition: service_started
   web:
     build: ./frontend
-    ports: ["127.0.0.1:8080:80"]
+    ports:
+      - "${STUDIO_BIND:-0.0.0.0}:${STUDIO_PORT:-17000}:80"
     depends_on: [api]
 volumes:
   pgdata:
