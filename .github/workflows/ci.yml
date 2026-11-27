@@ -16,3 +16,5 @@ jobs:
         working-directory: frontend
       - run: docker compose --env-file .env.example config --quiet
       - run: bash -n scripts/deploy.sh && sh -n scripts/init-local.sh
+      - run: bash -n scripts/run-app.sh
+      - run: docker compose --env-file .env.example build app

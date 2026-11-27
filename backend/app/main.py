@@ -88,3 +88,20 @@ def tasks():
 def image(name:str):
     if not re.fullmatch(r"[a-f0-9]{32}-[0-3]\.png",name) or not (ROOT/name).is_file():raise HTTPException(404)
     return FileResponse(ROOT/name,media_type="image/png",headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+
+# Register last: explicit API endpoints retain priority.
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from fastapi import Request as HTTPRequest
+@app.middleware("http")
+async def private_api(request: HTTPRequest, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
+@app.api_route("/api/{unknown:path}", methods=["GET","POST","PUT","DELETE","PATCH"])
+def unknown_api(unknown: str):
+    raise HTTPException(404, "Unknown API route")
+static_root = Path(os.getenv("STATIC_DIR", "/app/static"))
+if static_root.is_dir():
+    app.mount("/", StaticFiles(directory=static_root, html=True), name="frontend")

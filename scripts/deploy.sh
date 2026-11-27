@@ -4,7 +4,7 @@ set -Eeuo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 log(){ printf '\n[%s] %s\n' "$(date '+%F %T')" "$*"; }
 die(){ printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-for cmd in git docker curl flock; do command -v "$cmd" >/dev/null || die "Missing command: $cmd"; done
+for cmd in git docker curl flock python3; do command -v "$cmd" >/dev/null || die "Missing command: $cmd"; done
 docker compose version >/dev/null
 docker info >/dev/null
 exec 9> "$(git rev-parse --git-path imagine-deploy.lock)"
@@ -25,15 +25,26 @@ fi
 docker compose config --quiet
 log "2/6 Build new images before stopping the old service"
 docker compose build --pull
-log "3/6 Stop old web and API, then drain worker"
-docker compose stop -t 30 web api
-# Celery warm shutdown: allow the running task to finish within its 480s hard limit.
-docker compose stop -t 510 worker
+log "3/6 Stop old app services; drain running worker"
+# Select containers using Compose's project label, not global name matching.
+project="$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
+stop_service() {
+  local service="$1" timeout="$2" ids
+  ids="$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service")"
+  if [[ -n "$ids" ]]; then
+    # Docker IDs contain no whitespace except the list separators.
+    docker stop -t "$timeout" $ids
+  fi
+}
+stop_service web 30
+stop_service api 30
+stop_service worker 510
+stop_service app 510
 log "4/6 Start new containers; retain database, Redis and all volumes"
 docker compose up -d --no-build --remove-orphans
 log "5/6 Verify health"
 # Use Compose port mapping rather than sourcing .env as shell code.
-mapping="$(docker compose port web 80)"
+mapping="$(docker compose port app 8000)"
 port="${mapping##*:}"
 [[ "$port" =~ ^[0-9]+$ ]] || die "Cannot determine published web port"
 # Probe loopback by default; override if bound to a specific non-loopback address.
@@ -47,7 +58,7 @@ for ((i=0;i<60;i++)); do
 done
 if (( !healthy )); then
   docker compose ps
-  docker compose logs --tail=60 api web worker
+  docker compose logs --tail=60 app
   die "Health check failed; inspect logs. No automatic rollback or volume deletion."
 fi
 log "6/6 Deployment complete"
