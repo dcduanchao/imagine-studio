@@ -6,10 +6,11 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from .db import Session, Task, Provider, TaskInfo, init
+from .db import Session, Task, Provider, TaskInfo, TaskDiagnostic, init
 from .provider import models, discovered, get_provider, cipher, public_url
 from .worker import execute, ROOT
 from .references import normalize, MAX_BYTES
+from .diagnostics import diagnostic
 import shutil
 auth=HTTPBasic()
 def authorize(c:HTTPBasicCredentials=Depends(auth)):
@@ -30,8 +31,8 @@ class Request(BaseModel):
     n:int=Field(default=1,ge=1,le=4)
     seed:int=Field(default=-1,ge=-1,le=2147483647)
     extra_body:dict=Field(default_factory=dict)
-def serialize(t,info=None):
-    return dict(id=t.id,status=t.status,payload=t.payload,images=["/api/images/"+x for x in t.result],created_at=t.created_at,error=info.error if info else "",favorites=info.favorites if info else [])
+def serialize(t,info=None,diag=None):
+    return dict(id=t.id,status=t.status,payload=t.payload,images=["/api/images/"+x for x in t.result],created_at=t.created_at,error=info.error if info else "",favorites=info.favorites if info else [],diagnostic=diag.detail if diag else None)
 @app.get("/api/health")
 def health(): return {"status":"ok"}
 class ProviderRequest(BaseModel):
@@ -47,7 +48,7 @@ def providers():
     with Session() as db:return [provider_public(p) for p in db.scalars(select(Provider))]
 def save_provider(body,pid=None):
     try: url=public_url(body.base_url)
-    except Exception:raise HTTPException(400,"Invalid public HTTPS Base URL") from None
+    except Exception as exc:raise HTTPException(400,diagnostic(exc,"validate_url")) from None
     if body.kind not in ("openai","hf"):raise HTTPException(400,"Invalid provider type")
     with Session.begin() as db:
         p=db.get(Provider,pid) if pid else Provider(id=secrets.token_hex(16))
@@ -64,18 +65,18 @@ def edit_provider(pid:str,body:ProviderRequest):return save_provider(body,pid)
 @app.get("/api/providers/{pid}/discover",dependencies=[Depends(authorize)])
 def discover(pid:str):
     try:return discovered(get_provider(pid))
-    except Exception:raise HTTPException(502,"Provider connection failed") from None
+    except Exception as exc:raise HTTPException(502,diagnostic(exc,"discover")) from None
 @app.get("/api/models",dependencies=[Depends(authorize)])
 def catalog(provider_id:str):
     try:return models(get_provider(provider_id))
-    except Exception:raise HTTPException(502,"Model service unavailable") from None
+    except Exception as exc:raise HTTPException(502,diagnostic(exc,"model_catalog")) from None
 @app.post("/api/tasks",dependencies=[Depends(authorize)],status_code=202)
 def create(body:Request):
     return create_task(body, [])
 def create_task(body:Request, refs):
     mode='edits' if refs else 'generations'
     try: m=next((m for m in models(get_provider(body.provider_id)) if m["id"]==body.model and mode in m.get("modes",[])),None)
-    except Exception:raise HTTPException(502,"Model service unavailable") from None
+    except Exception as exc:raise HTTPException(502,diagnostic(exc,"model_catalog")) from None
     if not m:raise HTTPException(400,"Unknown model")
     if body.size and body.size not in [*m.get("sizes",[]),m.get("default_size")]:raise HTTPException(400,"Invalid size")
     if set(body.extra_body)-set(m.get("extra_parameters",{})):raise HTTPException(400,"Invalid parameters")
@@ -119,13 +120,13 @@ def create_edit(payload:str=Form(...), images:list[UploadFile]=File(...)):
 @app.get("/api/tasks",dependencies=[Depends(authorize)])
 def tasks():
     with Session() as db:
-        return [serialize(t,info) for t,info in db.execute(select(Task,TaskInfo).outerjoin(TaskInfo,Task.id==TaskInfo.task_id).order_by(Task.created_at.desc()).limit(100))]
+        return [serialize(t,info,diag) for t,info,diag in db.execute(select(Task,TaskInfo,TaskDiagnostic).outerjoin(TaskInfo,Task.id==TaskInfo.task_id).outerjoin(TaskDiagnostic,Task.id==TaskDiagnostic.task_id).order_by(Task.created_at.desc()).limit(100))]
 @app.get("/api/tasks/{task_id}",dependencies=[Depends(authorize)])
 def task_detail(task_id:str):
     with Session() as db:
         t=db.get(Task,task_id)
         if t is None:raise HTTPException(404,"Task not found")
-        return serialize(t,db.get(TaskInfo,task_id))
+        return serialize(t,db.get(TaskInfo,task_id),db.get(TaskDiagnostic,task_id))
 class FavoriteRequest(BaseModel):
     image:str
     favorite:bool
@@ -140,7 +141,7 @@ def favorite(task_id:str,body:FavoriteRequest):
         else:names.discard(body.image)
         info.favorites=sorted(names)
         db.add(info)
-        return serialize(t,info)
+        return serialize(t,info,db.get(TaskDiagnostic,task_id))
 @app.get("/api/images/{name}",dependencies=[Depends(authorize)])
 def image(name:str):
     if not re.fullmatch(r"[a-f0-9]{32}-[0-3]\.png",name) or not (ROOT/name).is_file():raise HTTPException(404)

@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 import httpx
 from cryptography.fernet import Fernet
 from .db import Provider, Session
+from .diagnostics import ProviderError
 
 def cipher():
     return Fernet(Path(os.getenv("PROVIDER_KEY_FILE","/run/imagine/provider.key")).read_bytes().strip())
@@ -12,35 +13,44 @@ def cipher():
 def public_url(value):
     u=urlsplit(value)
     if u.scheme!="https" or not u.hostname or u.username or u.password or u.query or u.fragment or u.port not in (None,443):
-        raise ValueError("Use a public HTTPS Base URL")
+        raise ProviderError("provider_url")
     if any(not ipaddress.ip_address(x[4][0]).is_global for x in socket.getaddrinfo(u.hostname,443,type=socket.SOCK_STREAM)):
-        raise ValueError("Private network addresses are not allowed")
+        raise ProviderError("provider_private_address")
     return value.rstrip("/")
 
 def get_provider(pid):
     with Session() as db:
         p=db.get(Provider,pid)
-        if p is None: raise ValueError("Unknown provider")
+        if p is None: raise ProviderError("provider_not_found")
         return p
 
 def client(p):
-    token=cipher().decrypt(p.secret.encode()).decode()
+    try:token=cipher().decrypt(p.secret.encode()).decode()
+    except Exception:raise ProviderError("provider_secret") from None
     return httpx.Client(base_url=public_url(p.base_url)+"/",headers={"Authorization":"Bearer "+token} if token else {},timeout=360,follow_redirects=False,trust_env=False)
 
+def response_json(r):
+    try:return r.json()
+    except ValueError:raise ProviderError("provider_invalid_json") from None
+def model_rows(r):
+    data=response_json(r)
+    if not isinstance(data,dict) or not isinstance(data.get("data"),list) or any(not isinstance(x,dict) or not isinstance(x.get("id"),str) for x in data["data"]):
+        raise ProviderError("provider_model_schema")
+    return data["data"]
 def models(p):
     with client(p) as c:
         if p.kind=="hf":
             r=c.get("models/detail");r.raise_for_status()
-            return [{**m,"max_images":8 if m["id"]=="h3-my-v5" else 4} for m in r.json()["data"] if "generations" in m.get("modes",[]) or ("edits" in m.get("modes",[]) and not m["id"].startswith("bfs-face-swap"))]
+            return [{**m,"max_images":8 if m["id"]=="h3-my-v5" else 4} for m in model_rows(r) if "generations" in m.get("modes",[]) or ("edits" in m.get("modes",[]) and not m["id"].startswith("bfs-face-swap"))]
         r=c.get("models");r.raise_for_status()
-        ids={m["id"] for m in r.json()["data"]}
+        ids={m["id"] for m in model_rows(r)}
         # OpenAI /models does not advertise image capabilities. Explicit selection required.
         return [{"id":m,"modes":["generations","edits"],"max_images":4,"default_size":"1024x1024","sizes":["1024x1024","1024x1536","1536x1024","auto"],"extra_parameters":{}} for m in p.model_ids if m in ids]
 
 def discovered(p):
     with client(p) as c:
         r=c.get("models");r.raise_for_status()
-        return [m["id"] for m in r.json()["data"]]
+        return [m["id"] for m in model_rows(r)]
 
 def generate(payload, references=()):
     p=get_provider(payload["provider_id"])
@@ -58,7 +68,7 @@ def generate(payload, references=()):
         else:
             r=c.post("images/generations",json=body)
         r.raise_for_status()
-        items=r.json()["data"]
+        items=response_json(r)["data"]
     result=[]
     for item in items:
         if item.get("b64_json"):

@@ -25,5 +25,9 @@ class TaskInfo(Base):
     task_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     error: Mapped[str] = mapped_column(String(100), default="")
     favorites: Mapped[list] = mapped_column(JSON, default=list)
+class TaskDiagnostic(Base):
+    __tablename__ = "task_diagnostics"
+    task_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    detail: Mapped[dict] = mapped_column(JSON)
 def init():
     Base.metadata.create_all(engine)
