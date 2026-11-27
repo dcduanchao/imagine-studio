@@ -31,6 +31,7 @@ class Request(BaseModel):
     n:int=Field(default=1,ge=1,le=4)
     seed:int=Field(default=-1,ge=-1,le=2147483647)
     extra_body:dict=Field(default_factory=dict)
+    sfw:bool=True
 def serialize(t,info=None,diag=None):
     return dict(id=t.id,status=t.status,payload=t.payload,images=["/api/images/"+x for x in t.result],created_at=t.created_at,error=info.error if info else "",favorites=info.favorites if info else [],diagnostic=diag.detail if diag else None)
 @app.get("/api/health")
