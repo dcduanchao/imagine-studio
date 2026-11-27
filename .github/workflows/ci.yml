@@ -14,6 +14,7 @@ jobs:
           node-version: '22'
       - run: npm install && npm run build
         working-directory: frontend
+      - run: cp .env.example .env
       - run: docker compose --env-file .env.example config --quiet
       - run: bash -n scripts/deploy.sh && sh -n scripts/init-local.sh
       - run: bash -n scripts/run-app.sh
