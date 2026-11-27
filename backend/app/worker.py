@@ -1,0 +1,34 @@
+import os, base64, io
+from pathlib import Path
+from celery import Celery
+from PIL import Image
+from sqlalchemy import update
+from .db import Session, Task
+from .provider import generate
+celery = Celery("imagine",broker=os.environ["REDIS_URL"])
+celery.conf.update(task_ignore_result=True,worker_prefetch_multiplier=1,task_time_limit=480)
+ROOT=Path(os.getenv("STORAGE_DIR","/data/images"))
+@celery.task
+def execute(task_id):
+    with Session.begin() as db:
+        changed=db.execute(update(Task).where(Task.id==task_id,Task.status=="queued").values(status="running")).rowcount
+        if not changed: return
+        payload=db.get(Task,task_id).payload
+    try:
+        items=generate(payload)
+        if not 1<=len(items)<=4: raise ValueError("invalid result count")
+        ROOT.mkdir(parents=True,exist_ok=True)
+        names=[]
+        for i,item in enumerate(items):
+            raw=base64.b64decode(item["b64_json"],validate=True)
+            if len(raw)>25*1024*1024: raise ValueError("image too large")
+            name=f"{task_id}-{i}.png"
+            with Image.open(io.BytesIO(raw)) as image:
+                if image.width*image.height>32_000_000: raise ValueError("image too large")
+                image.convert("RGB").save(ROOT/name)
+            names.append(name)
+        with Session.begin() as db:
+            t=db.get(Task,task_id);t.status="completed";t.result=names
+    except Exception:
+        with Session.begin() as db:
+            db.get(Task,task_id).status="failed"
