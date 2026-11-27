@@ -6,7 +6,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from .db import Session, Task, Provider, init
+from .db import Session, Task, Provider, TaskInfo, init
 from .provider import models, discovered, get_provider, cipher, public_url
 from .worker import execute, ROOT
 from .references import normalize, MAX_BYTES
@@ -30,8 +30,8 @@ class Request(BaseModel):
     n:int=Field(default=1,ge=1,le=4)
     seed:int=Field(default=-1,ge=-1,le=2147483647)
     extra_body:dict=Field(default_factory=dict)
-def serialize(t):
-    return dict(id=t.id,status=t.status,payload=t.payload,images=["/api/images/"+x for x in t.result],created_at=t.created_at)
+def serialize(t,info=None):
+    return dict(id=t.id,status=t.status,payload=t.payload,images=["/api/images/"+x for x in t.result],created_at=t.created_at,error=info.error if info else "",favorites=info.favorites if info else [])
 @app.get("/api/health")
 def health(): return {"status":"ok"}
 class ProviderRequest(BaseModel):
@@ -99,7 +99,9 @@ def create_task(body:Request, refs):
         raise
     try:execute.delay(task.id)
     except Exception:
-        with Session.begin() as db:db.get(Task,task.id).status="failed"
+        with Session.begin() as db:
+            db.get(Task,task.id).status="failed"
+            db.add(TaskInfo(task_id=task.id,error="queue_unavailable",favorites=[]))
         if refs:shutil.rmtree(folder,ignore_errors=True)
         raise HTTPException(503,"Queue unavailable") from None
     return serialize(task)
@@ -116,7 +118,29 @@ def create_edit(payload:str=Form(...), images:list[UploadFile]=File(...)):
     return create_task(body,refs)
 @app.get("/api/tasks",dependencies=[Depends(authorize)])
 def tasks():
-    with Session() as db:return [serialize(t) for t in db.scalars(select(Task).order_by(Task.created_at.desc()).limit(100))]
+    with Session() as db:
+        return [serialize(t,info) for t,info in db.execute(select(Task,TaskInfo).outerjoin(TaskInfo,Task.id==TaskInfo.task_id).order_by(Task.created_at.desc()).limit(100))]
+@app.get("/api/tasks/{task_id}",dependencies=[Depends(authorize)])
+def task_detail(task_id:str):
+    with Session() as db:
+        t=db.get(Task,task_id)
+        if t is None:raise HTTPException(404,"Task not found")
+        return serialize(t,db.get(TaskInfo,task_id))
+class FavoriteRequest(BaseModel):
+    image:str
+    favorite:bool
+@app.put("/api/tasks/{task_id}/favorite",dependencies=[Depends(authorize)])
+def favorite(task_id:str,body:FavoriteRequest):
+    with Session.begin() as db:
+        t=db.get(Task,task_id,with_for_update=True)
+        if t is None or t.status!="completed" or body.image not in t.result:raise HTTPException(404,"Image not found")
+        info=db.get(TaskInfo,task_id) or TaskInfo(task_id=task_id,error="",favorites=[])
+        names=set(info.favorites or [])
+        if body.favorite:names.add(body.image)
+        else:names.discard(body.image)
+        info.favorites=sorted(names)
+        db.add(info)
+        return serialize(t,info)
 @app.get("/api/images/{name}",dependencies=[Depends(authorize)])
 def image(name:str):
     if not re.fullmatch(r"[a-f0-9]{32}-[0-3]\.png",name) or not (ROOT/name).is_file():raise HTTPException(404)

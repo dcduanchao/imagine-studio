@@ -20,5 +20,10 @@ class Provider(Base):
     kind: Mapped[str] = mapped_column(String(20))
     secret: Mapped[str] = mapped_column(String(16000))
     model_ids: Mapped[list] = mapped_column(JSON, default=list)
+class TaskInfo(Base):
+    __tablename__ = "task_info"
+    task_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    error: Mapped[str] = mapped_column(String(100), default="")
+    favorites: Mapped[list] = mapped_column(JSON, default=list)
 def init():
     Base.metadata.create_all(engine)

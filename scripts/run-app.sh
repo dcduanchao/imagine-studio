@@ -10,7 +10,7 @@ shutdown() {
   if [[ -n "$worker_pid" ]]; then wait "$worker_pid" || true; fi
 }
 trap 'shutdown; exit 0' TERM INT
-python -c 'from app.db import init; init()'
+python -c 'from app.db import init; init(); from app.recovery import recover; recover()'
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 &
 api_pid=$!
 celery -A app.worker.celery worker --concurrency=1 --loglevel=WARNING &

@@ -3,7 +3,7 @@ WORKDIR /build
 COPY frontend/package.json ./
 RUN npm install
 COPY frontend/ ./
-RUN npm run build
+RUN apk add --no-cache python3 && python3 scripts/icons.py && npm run build
 
 FROM python:3.11-slim
 WORKDIR /app

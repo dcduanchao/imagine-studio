@@ -3,7 +3,8 @@ from pathlib import Path
 from celery import Celery
 from PIL import Image
 from sqlalchemy import update
-from .db import Session, Task
+from .db import Session, Task, TaskInfo
+from .diagnostics import error_code
 from .provider import generate
 celery = Celery("imagine",broker=os.environ["REDIS_URL"])
 celery.conf.update(task_ignore_result=True,worker_prefetch_multiplier=1,task_time_limit=480)
@@ -31,9 +32,12 @@ def execute(task_id):
             names.append(name)
         with Session.begin() as db:
             t=db.get(Task,task_id);t.status="completed";t.result=names
-    except Exception:
+    except Exception as exc:
         with Session.begin() as db:
             db.get(Task,task_id).status="failed"
+            info=db.get(TaskInfo,task_id) or TaskInfo(task_id=task_id,favorites=[])
+            info.error=error_code(exc)
+            db.add(info)
     finally:
         if payload.get("reference_count"):
             shutil.rmtree(ROOT/"references"/task_id,ignore_errors=True)
