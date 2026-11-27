@@ -1,4 +1,4 @@
-import os, base64, io
+import os, base64, io, shutil
 from pathlib import Path
 from celery import Celery
 from PIL import Image
@@ -15,7 +15,9 @@ def execute(task_id):
         if not changed: return
         payload=db.get(Task,task_id).payload
     try:
-        items=generate(payload)
+        folder=ROOT/"references"/task_id
+        refs=[(folder/f"{i}.png").read_bytes() for i in range(payload.get("reference_count",0))]
+        items=generate(payload,refs)
         if not 1<=len(items)<=4: raise ValueError("invalid result count")
         ROOT.mkdir(parents=True,exist_ok=True)
         names=[]
@@ -32,3 +34,6 @@ def execute(task_id):
     except Exception:
         with Session.begin() as db:
             db.get(Task,task_id).status="failed"
+    finally:
+        if payload.get("reference_count"):
+            shutil.rmtree(ROOT/"references"/task_id,ignore_errors=True)

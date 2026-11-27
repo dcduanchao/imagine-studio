@@ -1,7 +1,7 @@
 import os, secrets, re
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, File, Form, UploadFile
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -9,6 +9,8 @@ from sqlalchemy import select
 from .db import Session, Task, Provider, init
 from .provider import models, discovered, get_provider, cipher, public_url
 from .worker import execute, ROOT
+from .references import normalize, MAX_BYTES
+import shutil
 auth=HTTPBasic()
 def authorize(c:HTTPBasicCredentials=Depends(auth)):
     password=os.environ.get("STUDIO_PASSWORD","")
@@ -69,18 +71,49 @@ def catalog(provider_id:str):
     except Exception:raise HTTPException(502,"Model service unavailable") from None
 @app.post("/api/tasks",dependencies=[Depends(authorize)],status_code=202)
 def create(body:Request):
-    try: m=next((m for m in models(get_provider(body.provider_id)) if m["id"]==body.model and "generations" in m.get("modes",[])),None)
+    return create_task(body, [])
+def create_task(body:Request, refs):
+    mode='edits' if refs else 'generations'
+    try: m=next((m for m in models(get_provider(body.provider_id)) if m["id"]==body.model and mode in m.get("modes",[])),None)
     except Exception:raise HTTPException(502,"Model service unavailable") from None
     if not m:raise HTTPException(400,"Unknown model")
     if body.size and body.size not in [*m.get("sizes",[]),m.get("default_size")]:raise HTTPException(400,"Invalid size")
     if set(body.extra_body)-set(m.get("extra_parameters",{})):raise HTTPException(400,"Invalid parameters")
-    task=Task(id=secrets.token_hex(16),status="queued",payload=body.model_dump(exclude_none=True),result=[],created_at=datetime.now(timezone.utc).isoformat())
-    with Session.begin() as db:db.add(task)
+    if refs and len(refs)>m.get("max_images",4):raise HTTPException(400,"Too many reference images")
+    task_id=secrets.token_hex(16)
+    folder=ROOT/"references"/task_id
+    payload=body.model_dump(exclude_none=True)
+    if refs:
+        payload["reference_count"]=len(refs)
+        try:
+            folder.mkdir(parents=True,exist_ok=False)
+            for i,raw in enumerate(refs): (folder/f"{i}.png").write_bytes(raw)
+        except Exception:
+            shutil.rmtree(folder,ignore_errors=True)
+            raise HTTPException(500,"Reference storage failed") from None
+    task=Task(id=task_id,status="queued",payload=payload,result=[],created_at=datetime.now(timezone.utc).isoformat())
+    try:
+        with Session.begin() as db:db.add(task)
+    except Exception:
+        if refs:shutil.rmtree(folder,ignore_errors=True)
+        raise
     try:execute.delay(task.id)
     except Exception:
         with Session.begin() as db:db.get(Task,task.id).status="failed"
+        if refs:shutil.rmtree(folder,ignore_errors=True)
         raise HTTPException(503,"Queue unavailable") from None
     return serialize(task)
+@app.post("/api/tasks/edit",dependencies=[Depends(authorize)],status_code=202)
+def create_edit(payload:str=Form(...), images:list[UploadFile]=File(...)):
+    if not 1<=len(images)<=8 or len(payload)>32000:raise HTTPException(400,"Invalid edit request")
+    try:
+        body=Request.model_validate_json(payload)
+        refs=[normalize(file.file.read(MAX_BYTES+1)) for file in images]
+    except (ValueError, OSError):
+        raise HTTPException(400,"Use valid PNG/JPEG/WebP images, up to 10 MB each") from None
+    finally:
+        for file in images:file.file.close()
+    return create_task(body,refs)
 @app.get("/api/tasks",dependencies=[Depends(authorize)])
 def tasks():
     with Session() as db:return [serialize(t) for t in db.scalars(select(Task).order_by(Task.created_at.desc()).limit(100))]
