@@ -168,6 +168,54 @@ def remove_stored_files(task_id, names, remove_refs=False):
             failed=True
     return not failed
 
+class BulkDeleteRequest(BaseModel):
+    kind: str
+    ids: list[str] = Field(default_factory=list, max_length=1000)
+    all: bool = False
+
+@app.post("/api/bulk-delete", dependencies=[Depends(authorize)])
+def bulk_delete(body: BulkDeleteRequest):
+    if body.kind not in ("works","tasks") or (body.all and body.ids) or (not body.all and not body.ids):
+        raise HTTPException(400,"Invalid bulk delete request")
+    pattern = r"[a-f0-9]{32}-[0-3]\.png" if body.kind=="works" else r"[a-f0-9]{32}"
+    if any(not re.fullmatch(pattern,x) for x in body.ids):
+        raise HTTPException(400,"Invalid deletion ID")
+    requested=set(body.ids)
+    cleanup=[]
+    deleted=0
+    skipped=0
+    with Session.begin() as db:
+        query=select(Task).order_by(Task.id)
+        if not body.all:
+            ids={x.split("-")[0] for x in requested}
+            query=query.where(Task.id.in_(ids))
+        query=query.with_for_update()
+        for t in db.scalars(query):
+            if body.kind=="works":
+                if t.status!="completed":continue
+                names=[x for x in t.result if body.all or x in requested]
+                if not names:continue
+                t.result=[x for x in t.result if x not in names]
+                info=db.get(TaskInfo,t.id)
+                if info:info.favorites=[x for x in (info.favorites or []) if x not in names]
+                cleanup.append((t.id,names,False))
+                deleted+=len(names)
+            else:
+                if t.status not in ("completed","failed"):
+                    skipped+=1
+                    continue
+                for cls in (TaskInfo,TaskDiagnostic):
+                    row=db.get(cls,t.id)
+                    if row is not None:db.delete(row)
+                cleanup.append((t.id,[f"{t.id}-{i}.png" for i in range(4)],True))
+                db.delete(t)
+                deleted+=1
+    cleaned=True
+    for task_id,names,remove_refs in cleanup:
+        if not remove_stored_files(task_id,names,remove_refs):cleaned=False
+    if not body.all:skipped=max(0,len(requested)-deleted)
+    return {"deleted":deleted,"skipped":skipped,"storage_cleaned":cleaned}
+
 @app.delete("/api/tasks/{task_id}/images/{name}",dependencies=[Depends(authorize)])
 def delete_work(task_id:str,name:str):
     if not re.fullmatch(r"[a-f0-9]{32}",task_id) or not re.fullmatch(re.escape(task_id)+r"-[0-3]\.png",name):
