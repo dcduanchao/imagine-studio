@@ -18,16 +18,16 @@ const galleryPage=ref(1), taskFilter=ref('all')
 const managing=ref(false), checkedIds=ref<string[]>([])
 watch(tab,()=>{managing.value=false;checkedIds.value=[]})
 watch([onlyFavorites,taskFilter],()=>{checkedIds.value=[]})
-const selectableIds=computed(()=>tab.value==='作品'?works.value.map(w=>w.src.split('/').pop()||''):visibleTasks.value.filter(canDeleteTask).map(t=>t.id))
+const works=computed(()=>completed.value.flatMap(t=>(t.images||[]).filter((src:string)=>!onlyFavorites.value||isFavorite(t,src)).map((src:string)=>({task:t,src}))))
+const galleryPages=computed(()=>Math.max(1,Math.ceil(works.value.length/9)))
+const visibleWorks=computed(()=>works.value.slice((galleryPage.value-1)*9,galleryPage.value*9))
+const visibleTasks=computed(()=>tasks.value.filter(t=>taskFilter.value==='all'||(taskFilter.value==='active'?['queued','running'].includes(t.status):t.status===taskFilter.value)))
+const selectableIds=computed(()=>tab.value==='作品'?works.value.map(w=>w.src.split('/').pop()||''):tab.value==='任务'?visibleTasks.value.filter(canDeleteTask).map(t=>t.id):[])
 const allSelected=computed(()=>selectableIds.value.length>0&&selectableIds.value.every(id=>checkedIds.value.includes(id)))
 function toggleManage(){managing.value=!managing.value;checkedIds.value=[]}
 function toggleAll(){checkedIds.value=allSelected.value?[]:[...selectableIds.value]}
 function toggleChecked(id:string){checkedIds.value=checkedIds.value.includes(id)?checkedIds.value.filter(x=>x!==id):[...checkedIds.value,id]}
 watch(selectableIds,ids=>{checkedIds.value=checkedIds.value.filter(id=>ids.includes(id))})
-const works=computed(()=>completed.value.flatMap(t=>(t.images||[]).filter((src:string)=>!onlyFavorites.value||isFavorite(t,src)).map((src:string)=>({task:t,src}))))
-const galleryPages=computed(()=>Math.max(1,Math.ceil(works.value.length/9)))
-const visibleWorks=computed(()=>works.value.slice((galleryPage.value-1)*9,galleryPage.value*9))
-const visibleTasks=computed(()=>tasks.value.filter(t=>taskFilter.value==='all'||(taskFilter.value==='active'?['queued','running'].includes(t.status):t.status===taskFilter.value)))
 const statusNames:Record<string,string>={queued:'排队中',running:'生成中',completed:'已完成',failed:'失败'}
 watch(onlyFavorites,()=>galleryPage.value=1)
 watch(galleryPages,n=>{galleryPage.value=Math.min(galleryPage.value,n)})
