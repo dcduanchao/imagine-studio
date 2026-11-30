@@ -54,7 +54,6 @@ def save_provider(body,pid=None):
     with Session.begin() as db:
         p=db.get(Provider,pid) if pid else Provider(id=secrets.token_hex(16))
         if p is None:raise HTTPException(404)
-        if pid and body.token is None and p.base_url!=url:raise HTTPException(400,"Enter token again when changing URL")
         p.name=body.name;p.base_url=url;p.kind=body.kind;p.model_ids=body.model_ids
         if not pid or body.token is not None:p.secret=cipher().encrypt((body.token or "").encode()).decode()
         db.add(p)
