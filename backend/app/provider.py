@@ -55,7 +55,9 @@ def discovered(p):
 
 def generate(payload, references=(), task_id=None):
     p=get_provider(payload["provider_id"])
-    body={k:v for k,v in payload.items() if k not in ("provider_id","reference_count","sfw")}
+    body={k:v for k,v in payload.items() if k not in ("provider_id","reference_count")}
+    if "sfw" in body:
+        body["nsfw"] = body.pop("sfw")
     if p.kind!="hf":
         body.pop("seed",None);body.pop("extra_body",None)
     else:
