@@ -31,7 +31,7 @@ class Request(BaseModel):
     n:int=Field(default=1,ge=1,le=4)
     seed:int=Field(default=-1,ge=-1,le=2147483647)
     extra_body:dict=Field(default_factory=dict)
-    sfw:bool=True
+    sfw:bool|None=None
 def serialize(t,info=None,diag=None):
     return dict(id=t.id,status=t.status,payload=t.payload,images=["/api/images/"+x for x in t.result],created_at=t.created_at,error=info.error if info else "",favorites=info.favorites if info else [],diagnostic=diag.detail if diag else None)
 @app.get("/api/health")
@@ -42,8 +42,9 @@ class ProviderRequest(BaseModel):
     kind:str="openai"
     token:str|None=Field(default=None,max_length=8000)
     model_ids:list[str]=Field(default_factory=list,max_length=100)
+    supports_sfw:bool|None=None
 def provider_public(p):
-    return dict(id=p.id,name=p.name,base_url=p.base_url,kind=p.kind,model_ids=p.model_ids,has_token=bool(cipher().decrypt(p.secret.encode())))
+    return dict(id=p.id,name=p.name,base_url=p.base_url,kind=p.kind,model_ids=p.model_ids,supports_sfw=p.supports_sfw,has_token=bool(cipher().decrypt(p.secret.encode())))
 @app.get("/api/providers",dependencies=[Depends(authorize)])
 def providers():
     with Session() as db:return [provider_public(p) for p in db.scalars(select(Provider))]
@@ -55,6 +56,8 @@ def save_provider(body,pid=None):
         p=db.get(Provider,pid) if pid else Provider(id=secrets.token_hex(16))
         if p is None:raise HTTPException(404)
         p.name=body.name;p.base_url=url;p.kind=body.kind;p.model_ids=body.model_ids
+        if body.supports_sfw is not None:p.supports_sfw=body.supports_sfw
+        elif not pid:p.supports_sfw=False
         if not pid or body.token is not None:p.secret=cipher().encrypt((body.token or "").encode()).decode()
         db.add(p)
         return provider_public(p)
@@ -75,7 +78,9 @@ def create(body:Request):
     return create_task(body, [])
 def create_task(body:Request, refs):
     mode='edits' if refs else 'generations'
-    try: m=next((m for m in models(get_provider(body.provider_id)) if m["id"]==body.model and mode in m.get("modes",[])),None)
+    try:
+        provider=get_provider(body.provider_id)
+        m=next((m for m in models(provider) if m["id"]==body.model and mode in m.get("modes",[])),None)
     except Exception as exc:raise HTTPException(502,diagnostic(exc,"model_catalog")) from None
     if not m:raise HTTPException(400,"Unknown model")
     if body.size and body.size not in [*m.get("sizes",[]),m.get("default_size")]:raise HTTPException(400,"Invalid size")
@@ -84,6 +89,10 @@ def create_task(body:Request, refs):
     task_id=secrets.token_hex(16)
     folder=ROOT/"references"/task_id
     payload=body.model_dump(exclude_none=True)
+    if provider.supports_sfw:
+        payload["sfw"]=True if body.sfw is None else body.sfw
+    else:
+        payload.pop("sfw",None)
     if refs:
         payload["reference_count"]=len(refs)
         try:
